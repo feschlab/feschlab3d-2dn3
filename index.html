@@ -183,6 +183,15 @@ function orienterSelonSesAxes(root) {
   root.quaternion.premultiply(new THREE.Quaternion().setFromRotationMatrix(base).invert());
   root.updateMatrixWorld(true);
 }
+function lisserCeQuiNAPasDeNormales(root) {
+  root.traverse(o => {
+    if (!o.isMesh || o.geometry.attributes.normal) return;
+    o.geometry.computeVertexNormals();
+    (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => {
+      if (m && m.flatShading) { m.flatShading = false; m.needsUpdate = true; }
+    });
+  });
+}
 
 // L'adresse du modèle et son sidecar viennent du bloc de données : des DONNÉES, jamais du code.
 // Lues SANS HÉRITAGE (`_en_bloc_de_donnees`) : chaque objet du bloc est sans prototype, si bien
@@ -396,6 +405,7 @@ function setOpacity(v) {
 loader.load(DONNEES.modele, (gltf) => {
   const root = gltf.scene;
   scene.add(root);
+  lisserCeQuiNAPasDeNormales(root);
   orienterSelonSesAxes(root);
   root.traverse(o => {
     if (!o.isMesh) return;
