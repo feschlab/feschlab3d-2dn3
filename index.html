@@ -134,7 +134,7 @@
   });
 })();
 </script>
-<script type="application/json" id="donnees">{"modele": "model.glb", "spec": {"chains": [{"key": "cofactor~A", "family": "cofactor", "chain": "A", "label": "A · HEM", "esp_scale_kt": 18.068202375454014, "esp_min_kt": -291.2110506399223, "esp_max_kt": 210.58089042444348}, {"key": "cofactor~B", "family": "cofactor", "chain": "B", "label": "B · HEM", "esp_scale_kt": 18.068202375454014, "esp_min_kt": -291.2110506399223, "esp_max_kt": 210.58089042444348}, {"key": "protein~A", "family": "protein", "chain": "A", "label": "A · Hemoglobin alpha subunit", "esp_scale_kt": 18.068202375454014, "esp_min_kt": -291.2110506399223, "esp_max_kt": 210.58089042444348}, {"key": "protein~B", "family": "protein", "chain": "B", "label": "B · Hemoglobin beta subunit", "esp_scale_kt": 18.068202375454014, "esp_min_kt": -291.2110506399223, "esp_max_kt": 210.58089042444348}], "reps": ["cartoon", "bs", "surf", "esp"]}}</script>
+<script type="application/json" id="donnees">{"modele": "model.glb", "spec": {"chains": [{"key": "cofactor~A", "family": "cofactor", "chain": "A", "label": "A · HEM", "esp_scale_kt": 17.94170268355046, "esp_min_kt": -290.446167070332, "esp_max_kt": 200.84189949910737}, {"key": "cofactor~B", "family": "cofactor", "chain": "B", "label": "B · HEM", "esp_scale_kt": 17.94170268355046, "esp_min_kt": -290.446167070332, "esp_max_kt": 200.84189949910737}, {"key": "protein~A", "family": "protein", "chain": "A", "label": "A · Hemoglobin alpha subunit", "esp_scale_kt": 17.94170268355046, "esp_min_kt": -290.446167070332, "esp_max_kt": 200.84189949910737}, {"key": "protein~B", "family": "protein", "chain": "B", "label": "B · Hemoglobin beta subunit", "esp_scale_kt": 17.94170268355046, "esp_min_kt": -290.446167070332, "esp_max_kt": 200.84189949910737}], "reps": ["cartoon", "bs", "surf", "esp"]}}</script>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -192,6 +192,18 @@ function lisserCeQuiNAPasDeNormales(root) {
     });
   });
 }
+function nomBrut(o, gltf) {
+  const parser = gltf && gltf.parser;
+  if (!parser || !parser.associations || !parser.json) return null;
+  let assoc = parser.associations.get(o);
+  if (assoc && typeof assoc.nodes !== 'number' && typeof assoc.primitives === 'number' && o.parent) {
+    const groupe = parser.associations.get(o.parent);
+    if (groupe && groupe.meshes === assoc.meshes) assoc = groupe;
+  }
+  if (!assoc || typeof assoc.nodes !== 'number') return null;
+  const noeud = parser.json.nodes[assoc.nodes];
+  return noeud && typeof noeud.name === 'string' ? noeud.name : null;
+}
 
 // L'adresse du modèle et son sidecar viennent du bloc de données : des DONNÉES, jamais du code.
 // Lues SANS HÉRITAGE (`_en_bloc_de_donnees`) : chaque objet du bloc est sans prototype, si bien
@@ -244,13 +256,40 @@ let surfaceMode = 'surf';                // 'none' | 'surf' | 'esp'
 const chainEnabled = Object.create(null); // group -> bool
 let fitState = null;
 
+// `{rep, group, partenaire}` — `model.parse_node_name` et `model.partenaire_du_noeud` du
+// visualiseur, sur le nom du FICHIER (`nomBrut`). Le suffixe de duplication (`.001`) tombe du
+// calque comme du partenaire. Le PARTENAIRE est le second calque qu'un nœud nomme après son
+// `__` : une liaison au métal entre deux calques, `bs~protein~B__ion~A`, est du ball-and-stick
+// de `protein~B` qui ne se montre que si `ion~A` montre ses atomes (JP, 12/12) ; une liaison
+// covalente entre deux calques, `bs~protein~L__protein~H` (le pont disulfure d'une thrombine),
+// de même. Les suffixes anonymes (`__g0`, `__e3`, `__b03`) n'ont pas de `~` ; un nœud hors
+// schéma est rejeté.
 function parseName(name) {
   const s = String(name);
   const us = s.lastIndexOf('__');
-  const base = us >= 0 ? s.slice(0, us) : s;
+  const base = (us >= 0 ? s.slice(0, us) : s).replace(/\.\d+$/, '');
   const t = base.split('~');
   if (t.length < 3) return null;
-  return { rep: t[0], group: t[1] + '~' + t[2] };
+  const suffixe = us >= 0 ? s.slice(us + 2).replace(/\.\d+$/, '') : '';
+  const jetons = suffixe.split('~');
+  const partenaire = (jetons.length === 2 && jetons[0] && jetons[1]) ? suffixe : null;
+  return { rep: t[0], group: t[1] + '~' + t[2], partenaire };
+}
+
+// Un maillage du GLB rangé dans son calque, avec son partenaire — d'après `nom`, le nom du
+// FICHIER (`nomBrut`). Un maillage qu'on ne sait pas nommer, ou hors schéma, n'est rangé nulle
+// part : il reste visible, comme un nœud brut au Viewer.
+function ranger(o, nom) {
+  const p = nom === null ? null : parseName(nom);
+  if (!p) return;
+  const rec = { o, rep: p.rep, group: p.group, partenaire: p.partenaire };
+  meshes.push(rec);
+  (byGroup[p.group] = byGroup[p.group] || []).push(rec);
+  if (chainEnabled[p.group] === undefined) chainEnabled[p.group] = true;
+  if (p.rep === 'surf' || p.rep === 'esp') {
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach(mm => mm && surfaceMaterials.add(mm));
+  }
 }
 
 function fit(root) {
@@ -301,36 +340,59 @@ function interTypeOf(group) {
 // le ruban n'en montre aucun** — il trace le squelette du polymère, les bases n'y figurent
 // pas. Des tirets partant d'atomes invisibles pour rejoindre d'autres atomes invisibles
 // flottent à côté d'un tube.
-// *Le visualiseur Qt porte cette condition depuis ce jour-là* (`MolecularScene.
+// *Le visualiseur Qt porte cette condition depuis ce jour-là* (aujourd'hui `model.
 // du_ball_and_stick_est_montre`) ; **la page web ne l'avait pas, et l'y avoir oubliée
 // aurait rouvert sur le web le défaut fermé sur le bureau.**
 // ⚠ Elle ne suit toujours PAS les chaînes — la couche en relie deux, elle n'appartient à
 // aucune : `interhbond~0` n'est dans aucune case de chaîne, donc `chainEnabled` le laisse
 // à `true`. C'est la même décision que côté Qt, écrite là-bas dans `ne_couvre_pas`.
+// 🔴 ET C'EST UN POLYMÈRE QUI DOIT MONTRER SES ATOMES (JP, 09/12 — `model.FAMILLES_POLYMERES`,
+// reconnu à sa famille, premier mot de la clé du calque) : un ligand resté en billes sous un ADN
+// en ruban n'allume pas les tirets. *Cette page lisait le seul bouton « ball-and-stick ».*
+const FAMILLES_POLYMERES = new Set(['protein', 'dna', 'rna']);
 function duBallAndStickEstMontre() {
-  if (structMode !== 'bs') return false;
-  return meshes.some(m => m.rep === 'bs' && chainEnabled[m.group] !== false);
+  return Object.keys(byGroup).some(g => FAMILLES_POLYMERES.has(g.split('~')[0])
+    && calqueMontreSesAtomes(g));
 }
 
-// Un calque SANS ruban (un ligand, un ion, un glycane : pas un polymère) se montre en
-// ball-and-stick quand la structure est en ruban — sinon le ligand 0G7 de 1HUT disparaît
-// dès qu'on passe au ruban, alors qu'on l'a fait apparaître exprès (JP, 14/10). Le
-// visualiseur Qt fait de même (`rep_par_defaut_du_calque` : la représentation par défaut
-// d'un calque est celle qu'il possède).
-function groupHasCartoon(group) {
-  return (byGroup[group] || []).some(x => x.rep === 'cartoon');
+// La représentation de STRUCTURE que montre un calque — le `chain_rep` du visualiseur, que son
+// bouton d'ensemble écrit par `model.rep_d_ensemble_du_calque` : celle du bouton si le calque la
+// possède, sinon la sienne par défaut (`rep_par_defaut_du_calque` : le ruban, sinon les
+// billes) ; « aucune » éteint tout. **Aucun calque ne disparaît parce qu'on lui demande ce qu'il
+// n'a pas** : le ligand 0G7 de 1HUT garde ses billes en ruban (JP, 14/10), et une chaîne dont le
+// ball-and-stick a échoué garde son ruban en « Ball-and-stick » — la page l'effaçait, le Viewer
+// le lui laissait (relecture du 12/12).
+function structureDuCalque(group) {
+  const possede = rep => (byGroup[group] || []).some(x => x.rep === rep);
+  if (structMode === 'none' || possede(structMode)) return structMode;
+  return possede('cartoon') ? 'cartoon' : possede('bs') ? 'bs' : 'none';
+}
+
+// Ce calque montre-t-il ses ATOMES ? — `model.calque_montre_ses_atomes` : un maillage `bs`, la
+// structure en `bs`, la case cochée. Une définition, deux lecteurs : la couche d'interaction et
+// le partenaire d'une liaison entre deux calques.
+function calqueMontreSesAtomes(group) {
+  return (byGroup[group] || []).some(x => x.rep === 'bs') && structureDuCalque(group) === 'bs'
+    && chainEnabled[group] !== false;
+}
+
+// `model.partenaire_montre` : sans partenaire, ou pour un partenaire absent du modèle, rien
+// n'est caché.
+function partenaireMontre(partenaire) {
+  return partenaire == null || !byGroup[partenaire] || calqueMontreSesAtomes(partenaire);
 }
 
 function applyVisibility() {
-  const atomes = duBallAndStickEstMontre();   // calculé UNE fois : la boucle est en O(n)
+  const atomes = duBallAndStickEstMontre();   // calculé UNE fois par passe
   for (const m of meshes) {
     const rep = m.rep;
-    const repOn = (rep === 'cartoon') ? (structMode === 'cartoon')
-      : (rep === 'bs') ? (structMode === 'bs' || (structMode === 'cartoon' && !groupHasCartoon(m.group)))
+    const repOn = (rep === 'cartoon' || rep === 'bs') ? (rep === structureDuCalque(m.group))
       : (rep === 'surf') ? (surfaceMode === 'surf')
       : (rep === 'esp') ? (surfaceMode === 'esp')
       : (rep === INTER_REP) ? (interOn[interTypeOf(m.group)] === true && atomes) : false;
-    m.o.visible = repOn && (chainEnabled[m.group] !== false);
+    // Une liaison entre deux calques — au métal, covalente — suit le sien ET ne se montre que si
+    // le calque qu'elle nomme montre ses atomes (JP, 12/12).
+    m.o.visible = repOn && (chainEnabled[m.group] !== false) && partenaireMontre(m.partenaire);
   }
 }
 
@@ -407,19 +469,7 @@ loader.load(DONNEES.modele, (gltf) => {
   scene.add(root);
   lisserCeQuiNAPasDeNormales(root);
   orienterSelonSesAxes(root);
-  root.traverse(o => {
-    if (!o.isMesh) return;
-    const p = parseName(o.name);
-    if (!p) return;
-    const rec = { o, rep: p.rep, group: p.group };
-    meshes.push(rec);
-    (byGroup[p.group] = byGroup[p.group] || []).push(rec);
-    if (chainEnabled[p.group] === undefined) chainEnabled[p.group] = true;
-    if (p.rep === 'surf' || p.rep === 'esp') {
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      mats.forEach(mm => mm && surfaceMaterials.add(mm));
-    }
-  });
+  root.traverse(o => { if (o.isMesh) ranger(o, nomBrut(o, gltf)); });
   fit(root);
   buildReps();
   buildInteractions();
